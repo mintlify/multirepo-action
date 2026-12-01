@@ -1,4 +1,4 @@
-import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, matchesGlob, resolve, sep } from 'node:path'
 import type { Config, Source } from './config.js'
@@ -41,6 +41,13 @@ function inside(root: string, path: string): string {
   return full
 }
 
+async function contained(root: string, path: string): Promise<string> {
+  const realRoot = await realpath(root)
+  const full = await realpath(path)
+  if (full !== realRoot && !full.startsWith(realRoot + sep)) throw new Error(`Path resolves outside the repository: ${path}`)
+  return full
+}
+
 type CopyOptions = { transform?: (text: string) => string; exclude: string[]; warn: (msg: string) => void }
 
 async function copyTree(from: string, to: string, opts: CopyOptions, rel = '') {
@@ -66,11 +73,8 @@ async function readManifest(file: string): Promise<Manifest | undefined> {
   }
 }
 
-async function exists(path: string) {
-  return lstat(path).then(
-    () => true,
-    () => false,
-  )
+async function stat(path: string) {
+  return lstat(path).catch(() => undefined)
 }
 
 const AUTH_ERROR = /could not read Username|Authentication failed|Repository not found|returned error: 40[134]/i
@@ -91,9 +95,11 @@ async function fetchSource(source: Source, work: string, opts: SyncOptions): Pro
   const sha = await clone(source.repo, source.ref, source.path, dir, opts.auth).catch((e: Error) => {
     throw new Error(explainFetchError(source, e.message))
   })
-  const docsDir = inside(dir, source.path)
+  const docsDir = await contained(dir, inside(dir, source.path)).catch(() => {
+    throw new Error(`${source.repo}: ${source.path} is missing or resolves outside the repository`)
+  })
   const docsFile = join(docsDir, 'docs.json')
-  if (!(await exists(docsFile))) throw new Error(`${source.repo}: no docs.json in ${source.path}`)
+  if (!(await stat(docsFile))?.isFile()) throw new Error(`${source.repo}: no docs.json in ${source.path}`)
   const docs = JSON.parse(await readFile(docsFile, 'utf8')) as JsonObject
   opts.log?.(`Fetched ${source.repo}@${sha.slice(0, 7)} -> ${source.destination}`)
   return { child: { source, docs }, dir: docsDir, sha }
@@ -124,7 +130,9 @@ export async function sync(opts: SyncOptions): Promise<Manifest> {
       const copy = { transform, exclude: source.exclude, warn }
       await copyTree(dir, inside(root, source.destination), copy)
       const snippets = join(dir, 'snippets')
-      if (await exists(snippets)) await copyTree(snippets, inside(root, join('snippets', source.destination)), copy, 'snippets')
+      const info = await stat(snippets)
+      if (info?.isSymbolicLink()) warn(`Skipping symlink ${snippets}`)
+      else if (info?.isDirectory()) await copyTree(snippets, inside(root, join('snippets', source.destination)), copy, 'snippets')
     })
 
     await writeFile(inside(root, config.output), `${JSON.stringify(docs, null, 2)}\n`)
