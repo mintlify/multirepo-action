@@ -12025,12 +12025,12 @@ var require_headers = __commonJS({
       append(name, value, isLowerCase) {
         this[kHeadersSortedMap] = null;
         const lowercaseName = isLowerCase ? name : name.toLowerCase();
-        const exists3 = this[kHeadersMap].get(lowercaseName);
-        if (exists3) {
+        const exists2 = this[kHeadersMap].get(lowercaseName);
+        if (exists2) {
           const delimiter = lowercaseName === "cookie" ? "; " : ", ";
           this[kHeadersMap].set(lowercaseName, {
-            name: exists3.name,
-            value: `${exists3.value}${delimiter}${value}`
+            name: exists2.name,
+            value: `${exists2.value}${delimiter}${value}`
           });
         } else {
           this[kHeadersMap].set(lowercaseName, { name, value });
@@ -31914,7 +31914,7 @@ async function clone(repo, ref, path, dir, auth2) {
 }
 
 // src/sync.ts
-import { cp, lstat as lstat2, mkdir as mkdir3, mkdtemp, readdir as readdir2, readFile as readFile2, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
+import { cp, lstat as lstat2, mkdir as mkdir3, mkdtemp, readdir as readdir2, readFile as readFile2, realpath, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, matchesGlob, resolve, sep as sep2 } from "node:path";
 
@@ -32078,6 +32078,12 @@ function inside(root, path) {
   if (full !== root && !full.startsWith(root + sep2)) throw new Error(`Path escapes the repository: ${path}`);
   return full;
 }
+async function contained(root, path) {
+  const realRoot = await realpath(root);
+  const full = await realpath(path);
+  if (full !== realRoot && !full.startsWith(realRoot + sep2)) throw new Error(`Path resolves outside the repository: ${path}`);
+  return full;
+}
 async function copyTree(from, to, opts, rel = "") {
   await mkdir3(to, { recursive: true });
   for (const entry of await readdir2(from, { withFileTypes: true })) {
@@ -32099,11 +32105,8 @@ async function readManifest(file) {
     return void 0;
   }
 }
-async function exists2(path) {
-  return lstat2(path).then(
-    () => true,
-    () => false
-  );
+async function stat2(path) {
+  return lstat2(path).catch(() => void 0);
 }
 var AUTH_ERROR = /could not read Username|Authentication failed|Repository not found|returned error: 40[134]/i;
 var REF_ERROR = /couldn't find remote ref|not our ref/i;
@@ -32121,9 +32124,11 @@ async function fetchSource(source, work, opts) {
   const sha = await clone(source.repo, source.ref, source.path, dir, opts.auth).catch((e) => {
     throw new Error(explainFetchError(source, e.message));
   });
-  const docsDir = inside(dir, source.path);
+  const docsDir = await contained(dir, inside(dir, source.path)).catch(() => {
+    throw new Error(`${source.repo}: ${source.path} is missing or resolves outside the repository`);
+  });
   const docsFile = join(docsDir, "docs.json");
-  if (!await exists2(docsFile)) throw new Error(`${source.repo}: no docs.json in ${source.path}`);
+  if (!(await stat2(docsFile))?.isFile()) throw new Error(`${source.repo}: no docs.json in ${source.path}`);
   const docs = JSON.parse(await readFile2(docsFile, "utf8"));
   opts.log?.(`Fetched ${source.repo}@${sha.slice(0, 7)} -> ${source.destination}`);
   return { child: { source, docs }, dir: docsDir, sha };
@@ -32151,7 +32156,9 @@ async function sync(opts) {
       const copy = { transform, exclude: source.exclude, warn };
       await copyTree(dir, inside(root, source.destination), copy);
       const snippets = join(dir, "snippets");
-      if (await exists2(snippets)) await copyTree(snippets, inside(root, join("snippets", source.destination)), copy, "snippets");
+      const info2 = await stat2(snippets);
+      if (info2?.isSymbolicLink()) warn(`Skipping symlink ${snippets}`);
+      else if (info2?.isDirectory()) await copyTree(snippets, inside(root, join("snippets", source.destination)), copy, "snippets");
     });
     await writeFile2(inside(root, config.output), `${JSON.stringify(docs, null, 2)}
 `);
