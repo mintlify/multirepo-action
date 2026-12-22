@@ -32023,7 +32023,9 @@ function assemble(base, children) {
 }
 
 // src/rewrite.ts
-var FENCE = /^\s{0,3}(`{3,}|~{3,})/;
+var FENCE_OPEN = /^\s*(?:(?:[-*+]|\d+[.)])\s+|>\s?)*(`{3,}(?!.*`)|~{3,})/;
+var FENCE_CLOSE = /^[\s>]*(`{3,}|~{3,})\s*$/;
+var INLINE_CODE = /\b(?:href|src|img|logo)=\{?\s*`[^`]*`|(?<![\\`])(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g;
 function outsideFences(content, fn) {
   const out = [];
   let buffer = [];
@@ -32033,7 +32035,7 @@ function outsideFences(content, fn) {
     buffer = [];
   };
   for (const line of content.split("\n")) {
-    const marker = FENCE.exec(line)?.[1];
+    const marker = (fence ? FENCE_CLOSE : FENCE_OPEN).exec(line)?.[1];
     if (fence) {
       out.push(line);
       if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = void 0;
@@ -32048,12 +32050,20 @@ function outsideFences(content, fn) {
   flush();
   return out.join("\n");
 }
+function outsideInlineCode(text, fn) {
+  const spans = [];
+  const masked = text.replace(INLINE_CODE, (match, ticks) => ticks ? `\0${spans.push(match) - 1}\0` : match);
+  return fn(masked).replace(/\0(\d+)\0/g, (_, i) => spans[Number(i)]);
+}
 function rewriteLinks(content, dest, protectedRoots) {
   const skip = /* @__PURE__ */ new Set([...protectedRoots.map((r) => r.split("/")[0]), "snippets"]);
   const target = (path) => skip.has(path.split(/[/#?]/)[0]) ? `/${path}` : `/${dest}/${path}`;
   return outsideFences(
     content,
-    (text) => text.replace(/(\bfrom\s+|\bimport\s+)(["'])\/snippets\//g, `$1$2/snippets/${dest}/`).replace(/(\]\(\s*<?)\/(?!\/)([^)\s>]*)/g, (_, pre, path) => `${pre}${target(path)}`).replace(/^(\s{0,3}\[[^\]]+\]:\s*<?)\/(?!\/)(\S*)/gm, (_, pre, path) => `${pre}${target(path)}`).replace(/(\b(?:href|src|img|logo)=\{?\s*)(["'`])\/(?!\/)([^"'`]*)\2/g, (_, pre, q, path) => `${pre}${q}${target(path)}${q}`)
+    (text) => outsideInlineCode(
+      text,
+      (prose) => prose.replace(/(\bfrom\s+|\bimport\s+)(["'])\/snippets\//g, `$1$2/snippets/${dest}/`).replace(/(\]\(\s*<?)\/(?!\/)([^)\s>]*)/g, (_, pre, path) => `${pre}${target(path)}`).replace(/^(\s{0,3}\[[^\]]+\]:\s*<?)\/(?!\/)(\S*)/gm, (_, pre, path) => `${pre}${target(path)}`).replace(/(\b(?:href|src|img|logo)=\{?\s*)(["'`])\/(?!\/)([^"'`]*)\2/g, (_, pre, q, path) => `${pre}${q}${target(path)}${q}`)
+    )
   );
 }
 

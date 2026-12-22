@@ -32,4 +32,24 @@ describe('rewriteLinks', () => {
     const input = ['[a](/x)', '```mdx', '[b](/y)', '```', '[c](/z)'].join('\n')
     expect(rewriteLinks(input, 'api', ['api'])).toBe(['[a](/api/x)', '```mdx', '[b](/y)', '```', '[c](/api/z)'].join('\n'))
   })
+
+  it('skips fenced code blocks nested in components and lists', () => {
+    const input = ['<Step>', '    ```mdx', '    [a](/x)', '    ```', '    [b](/y)', '</Step>'].join('\n')
+    expect(rewriteLinks(input, 'api', ['api'])).toBe(input.replace('(/y)', '(/api/y)'))
+  })
+
+  it('resumes after a fenced code block that starts on a list item', () => {
+    const input = ['1.  ```mdx', '    [a](/x)', '    ```', '', '[b](/y)'].join('\n')
+    expect(rewriteLinks(input, 'api', ['api'])).toBe(input.replace('(/y)', '(/api/y)'))
+  })
+
+  it('skips inline code', () => {
+    const input = 'Write `[a](/x)` or ``<a href="/y">`` for [`code`](/z)'
+    expect(rewriteLinks(input, 'api', ['api'])).toBe(input.replace('(/z)', '(/api/z)'))
+  })
+
+  it('still rewrites template literal attributes next to inline code', () => {
+    const input = '<a href={`/x`}>`[b](/y)`</a> [c](/z)'
+    expect(rewriteLinks(input, 'api', ['api'])).toBe('<a href={`/api/x`}>`[b](/y)`</a> [c](/api/z)')
+  })
 })
